@@ -64,6 +64,10 @@ export function hasValue<T>(val: T): val is NonNullable<T> {
 /**
  * Creates a memoized version of a function.
  *
+ * If `fn` returns a promise that rejects, the failed entry is evicted from the cache,
+ * so the next call retries instead of replaying the failure for the lifetime of the process.
+ * Errors thrown synchronously are never cached.
+ *
  * @param fn - Function to memoize
  * @param resolver - Optional cache key resolver. If omitted, the first argument is used as the cache key.
  * @returns Memoized function with a mutable `.cache` map (compatible with lodash-style cache resets in tests).
@@ -77,7 +81,22 @@ export function memoize<Fn extends (...args: any[]) => any>(
     if (memoizedFn.cache.has(key)) {
       return memoizedFn.cache.get(key) as ReturnType<Fn>;
     }
-    const result = fn.apply(this, args);
+    let result = fn.apply(this, args);
+    if (typeof result?.then === 'function') {
+      const pending = result as Promise<unknown>;
+      let guarded: Promise<unknown> | undefined;
+      guarded = (async () => {
+        try {
+          return await pending;
+        } catch (err) {
+          if (memoizedFn.cache.get(key) === guarded) {
+            memoizedFn.cache.delete(key);
+          }
+          throw err;
+        }
+      })();
+      result = guarded as ReturnType<Fn>;
+    }
     memoizedFn.cache.set(key, result);
     return result;
   } as unknown as Fn & {cache: Map<unknown, ReturnType<Fn>>};
